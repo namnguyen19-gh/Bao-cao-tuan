@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Báo cáo tổng hợp Q4</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:13px Calibri,"Segoe UI",Arial,sans-serif;color:#222;background:#fff}
+.bar{background:#217346;color:#fff;padding:6px 10px}
+.fx{border-bottom:1px solid #ccc;padding:4px 10px;color:#555;background:#f3f3f3}
+table{border-collapse:collapse;width:100%}
+td,th{border:1px solid #d4d4d4;padding:3px 8px;text-align:left;vertical-align:top}
+th{background:#f3f3f3;font-weight:600}
+.wrap{display:flex;flex-wrap:wrap;gap:12px;padding:10px}
+.main{flex:2 1 360px}.side{flex:1 1 220px}
+#log{height:240px;overflow:auto;border:1px solid #d4d4d4}
+#scene{padding:8px;border:2px solid #217346;margin:8px 0}
+button{font:inherit;background:#fff;border:1px solid #bbb;padding:3px 9px;margin:3px 4px 0 0;cursor:pointer}
+button:hover,button:focus-visible{background:#e2f0e8;border-color:#217346}
+.bad{color:#a4262c}
+#boss{display:none;position:fixed;inset:0;background:#fff;overflow:auto}
+</style>
+</head>
+<body>
+<div class="bar">Báo cáo tổng hợp Q4.xlsx</div>
+<div class="fx">fx &nbsp; <span id="fx"></span></div>
+<div class="wrap">
+ <div class="main">
+  <div id="log"><table id="rows"></table></div>
+  <div id="scene"></div>
+ </div>
+ <div class="side">
+  <table id="stats"></table><br>
+  <table id="inv"></table>
+  <button id="reset">Tạo file mới</button>
+  <p style="color:#888">Phím 1–9: chọn. Esc: ẩn nhanh.</p>
+ </div>
+</div>
+<div id="boss"></div>
+<script>
+const $=id=>document.getElementById(id);
+const rnd=n=>Math.floor(Math.random()*n), pick=a=>a[rnd(a.length)], chance=p=>Math.random()<p;
+const KEY='q4report';
+// Vật phẩm: [mô tả, hàm dùng]
+const ITEMS={
+'Đồ hộp':['ăn',()=>S.hunger-=35],
+'Mì gói':['ăn',()=>{S.hunger-=20;S.thirst+=5}],
+'Nước suối':['uống',()=>S.thirst-=40],
+'Băng gạc':['cầm máu',()=>{S.bleed=false;S.hp+=8}],
+'Thuốc kháng sinh':['giảm nhiễm trùng',()=>S.inf-=40],
+'Thuốc an thần':['giảm căng thẳng',()=>S.stress-=40],
+'Gậy bóng chày':['vũ khí'],'Dao bếp':['vũ khí'],'Rìu cứu hỏa':['vũ khí'],
+'Ván gỗ':['gia cố nhà',()=>S.wall=Math.min(5,S.wall+1)],
+'Linh kiện radio':['sửa radio'],'Pin':['cấp điện radio']
+};
+const PLACES=[
+ {n:'Nhà hàng xóm',h:1,d:.25,l:['Đồ hộp','Mì gói','Nước suối','Dao bếp','Ván gỗ','Pin']},
+ {n:'Tiệm tạp hóa',h:2,d:.4,l:['Đồ hộp','Đồ hộp','Mì gói','Nước suối','Nước suối','Pin']},
+ {n:'Hiệu thuốc',h:2,d:.45,l:['Băng gạc','Băng gạc','Thuốc kháng sinh','Thuốc an thần','Nước suối']},
+ {n:'Đồn công an',h:3,d:.65,l:['Gậy bóng chày','Linh kiện radio','Pin','Băng gạc','Đồ hộp']},
+ {n:'Kho xưởng',h:3,d:.55,l:['Ván gỗ','Ván gỗ','Rìu cứu hỏa','Linh kiện radio','Linh kiện radio','Pin']}
+];
+let S, opts=[];
+const fresh=()=>({t:8,hp:100,hunger:20,thirst:20,fat:10,stress:10,inf:0,bleed:false,wall:0,inv:['Đồ hộp','Nước suối','Băng gạc','Dao bếp'],seen:{},log:[],over:false,called:0});
+const day=()=>Math.floor(S.t/24)+1, hour=()=>S.t%24, night=()=>hour()>=19||hour()<6;
+const has=i=>S.inv.includes(i), count=i=>S.inv.filter(x=>x===i).length;
+const take=i=>{const k=S.inv.indexOf(i);if(k>=0)S.inv.splice(k,1)};
+const add=(msg,bad)=>{S.log.push([day(),hour(),msg,bad?1:0]);S.log=S.log.slice(-60)};
+let give=i=>{if(S.inv.length>=14){add('Balo đầy, phải bỏ lại: '+i);return}S.inv.push(i);add('Nhặt được: '+i)};
+function hurt(n,why){S.hp-=n;S.stress+=8;add(why+' (-'+n+' máu)',1);if(chance(.35))S.bleed=true}
+function pass(h,rest){
+ for(let i=0;i<h;i++){
+  S.t++;S.hunger+=1.5;S.thirst+=2.2;S.fat+=rest?-9:2;
+  if(S.hunger>=100){S.hunger=100;S.hp-=2}
+  if(S.thirst>=100){S.thirst=100;S.hp-=4}
+  if(S.bleed)S.hp-=2;
+  if(S.inf>0)S.inf+=.8;
+  if(S.stress>=90)S.hp-=1;
+ }
+}
+function clamp(){for(const k of ['hp','hunger','thirst','fat','stress','inf'])S[k]=Math.max(0,Math.min(100,S[k]))}
+function show(text,list){
+ clamp();
+ if(!S.over&&(S.hp<=0||S.inf>=100)){
+  S.over=true;text='Bạn đã không qua khỏi vào ngày '+day()+'. '+(S.inf>=100?'Cơn sốt đã biến bạn thành một trong số chúng.':'Cơ thể bạn gục xuống.');add(text,1);list=[];
+  save();
+ }
+ opts=S.over?[['Chơi lại',restart]]:list;
+ $('scene').innerHTML='';
+ const p=document.createElement('div');p.textContent=text;$('scene').append(p);
+ opts.forEach(([l,f],i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+l;b.onclick=f;$('scene').append(b)});
+ render();
+}
+function render(){
+ clamp();
+ $('rows').innerHTML='<tr><th>Ngày</th><th>Giờ</th><th>Nội dung công việc</th></tr>'+S.log.map(r=>`<tr class="${r[3]?'bad':''}"><td>${r[0]}</td><td>${r[1]}:00</td><td>${r[2]}</td></tr>`).join('');
+ $('log').scrollTop=1e6;
+ const st=[['Máu',S.hp,S.hp<35],['Đói',S.hunger,S.hunger>70],['Khát',S.thirst,S.thirst>70],['Mệt',S.fat,S.fat>75],['Căng thẳng',S.stress,S.stress>70],['Nhiễm trùng',S.inf,S.inf>0]];
+ $('stats').innerHTML='<tr><th>Chỉ số</th><th>%</th></tr>'+st.map(([n,v,b])=>`<tr class="${b?'bad':''}"><td>${n}</td><td>${Math.round(v)}</td></tr>`).join('')+`<tr><td>Gia cố nhà</td><td>${S.wall}/5</td></tr>`+(S.bleed?'<tr class="bad"><td colspan=2>Đang chảy máu</td></tr>':'');
+ const t=$('inv');t.innerHTML=`<tr><th>Vật tư (${S.inv.length}/${cap()})</th><th>SL</th><th></th></tr>`;
+ [...new Set(S.inv)].forEach(i=>{
+  const r=t.insertRow();r.insertCell().textContent=i;r.insertCell().textContent=count(i);const c=r.insertCell();
+  const mk=(l,f)=>{const b=document.createElement('button');b.textContent=l;b.onclick=f;c.append(b)};
+  if(ITEMS[i][1])mk(ITEMS[i][0],()=>{if(S.over)return;ITEMS[i][1]();take(i);add('Đã dùng: '+i);save();render()});
+  mk('bỏ',()=>{take(i);save();render()});
+ });
+ $('fx').textContent=`=NGÀY(${day()}) ; GIỜ(${hour()}:00)${night()?' ; ban đêm':''} ; radio: linh kiện ${count('Linh kiện radio')}/3, pin ${count('Pin')}/2`;
+}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function home(){
+ if(S.over)return show('Ván này đã kết thúc.',[]);
+ const l=[['Ra ngoài tìm đồ',travel],['Ngủ 6 tiếng',sleep],['Nghỉ 2 tiếng',()=>{pass(2);S.fat-=12;S.stress-=10;add('Nghỉ ngơi một lúc.');home()}]];
+ if(S.called&&day()>=S.called+2)l.unshift(['Lên sân thượng đón trực thăng',rescue]);
+ else if(!S.called&&count('Linh kiện radio')>=3&&count('Pin')>=2)l.unshift(['Sửa radio và gọi cứu hộ',call]);
+ save();
+ show('Bạn đang ở căn hộ của mình. '+(night()?'Bên ngoài tối đen, có tiếng rên đâu đó.':'Đường phố im ắng.')+(S.called?' Trực thăng sẽ đến từ ngày '+(S.called+2)+'.':''),l);
+}
+function travel(){
+ show('Bạn muốn đi đâu? Ban đêm nguy hiểm hơn.',[...PLACES.map(p=>[`${p.n} (${p.h}h, nguy cơ ${p.d>.5?'cao':p.d>.3?'vừa':'thấp'})`,()=>{pass(p.h);add('Đến '+p.n+'.');arrive(p)}]),['Ở lại',home]]);
+}
+function arrive(p){
+ show(p.n+': cửa khép hờ. Bạn vào bằng cách nào?',[
+  ['Lẻn vào nhẹ nhàng (+1h)',()=>{pass(1);search(p,-.15)}],
+  ['Đạp cửa xông vào',()=>search(p,.2)],
+  ['Quay về',()=>{pass(p.h);home()}]]);
+}
+function search(p,noise){
+ const risk=p.d+noise+(night()?.2:0)+(S.fat>75?.1:0);
+ if(chance(risk))return fight(p);
+ if(chance(.25))return event(p);
+ loot(p);
+}
+function loot(p){
+ pass(1);const left=S.seen[p.n]||0, n=Math.max(1,3-Math.floor(left/3));
+ for(let i=0;i<n;i++)give(pick(p.l));
+ S.seen[p.n]=left+1;
+ show('Bạn lục soát xong một khu. Đi tiếp hay rút?',[['Lục sâu hơn',()=>search(p,.1)],['Mang đồ về nhà',()=>{pass(p.h);if(chance(night()?.35:.15))fight(null);else home()}]]);
+}
+function fight(p){
+ const many=1+rnd(night()?4:3), w=has('Rìu cứu hỏa')?.35:has('Gậy bóng chày')?.25:has('Dao bếp')?.12:0;
+ const after=()=>p?loot(p):home();
+ show(`${many} xác sống phát hiện ra bạn!`,[
+  [w?'Đánh':'Đánh tay không',()=>{S.fat+=many*6;if(chance(.8+w-many*.15-(S.fat>75?.2:0))){add('Bạn hạ được cả '+many+' con.');S.stress+=5;after()}else{hurt(10+rnd(12)*1,'Bạn bị chúng áp sát');if(chance(.3)){S.inf+=10;add('Vết cào đang sưng tấy...',1)}fight(p)}}],
+  ['Bỏ chạy',()=>{S.fat+=10;if(chance(.75-(S.fat>75?.3:0))){add('Bạn chạy thoát về nhà.');pass(p?p.h:1);home()}else{hurt(12,'Bạn vấp ngã khi chạy');fight(p)}}],
+  ['Ném đồ đánh lạc hướng',()=>{const i=S.inv.find(x=>x==='Mì gói'||x==='Đồ hộp');if(i){take(i);add('Ném '+i+', chúng quay đi.');after()}else{hurt(8,'Không có gì để ném');fight(p)}}]
+ ]);
+}
+function event(p){
+ const go=()=>loot(p);
+ pick([
+  ()=>show('Một người đàn ông bị thương xin nước.',[
+   ['Cho nước',()=>{if(has('Nước suối')){take('Nước suối');S.stress-=20;add('Anh ta cảm ơn và chỉ chỗ giấu đồ.');give('Linh kiện radio')}else add('Bạn không có nước để cho.');go()}],
+   ['Phớt lờ',()=>{S.stress+=15;add('Tiếng kêu cứu ám ảnh bạn.');go()}],
+   ['Trấn lột',()=>{S.stress+=25;if(chance(.5))give('Đồ hộp');else hurt(15,'Anh ta rút dao chống trả');go()}]]),
+  ()=>show('Có một tủ sắt bị khóa.',[
+   ['Cạy tủ (ồn)',()=>{give(pick(['Rìu cứu hỏa','Thuốc kháng sinh','Linh kiện radio']));chance(.5)?fight(p):go()}],
+   ['Bỏ qua',go]]),
+  ()=>show('Bạn thấy chai nước lạ không nhãn, và đang khá khát.',[
+   ['Uống',()=>{S.thirst-=35;if(chance(.4)){S.inf+=12;add('Bụng quặn lên. Nước bẩn.',1)}go()}],
+   ['Không uống',go]]),
+  ()=>show('Chuông báo động ô tô bỗng hú vang!',[
+   ['Nấp và chờ (+2h)',()=>{pass(2);S.stress+=10;go()}],
+   ['Tranh thủ vơ đồ',()=>{give(pick(p.l));fight(p)}]])
+ ])();
+}
+function sleep(){
+ pass(6,true);S.stress-=20;if(S.hunger<60&&S.thirst<60)S.hp+=15;
+ add('Ngủ 6 tiếng.');
+ if(chance(.45-S.wall*.08)){add('Tiếng đập cửa làm bạn bật dậy!',1);return fight(null)}
+ home();
+}
+function call(){
+ take('Pin');take('Pin');for(let i=0;i<3;i++)take('Linh kiện radio');
+ S.called=day();add('Đã liên lạc được đội cứu hộ. Hãy sống thêm 2 ngày.');home();
+}
+function rescue(){
+ show('Trực thăng đến, nhưng bầy xác sống đang tràn lên cầu thang.',[
+  ['Chặn cửa bằng ván rồi chạy',()=>end(S.wall>=2||chance(.4))],
+  ['Liều mình xông qua',()=>end(chance(S.fat<50?.7:.4))]]);
+}
+function end(win){
+ if(!win){hurt(45,'Bầy xác sống chặn đường');return home()}
+ S.over=true;add('Bạn đã được cứu vào ngày '+day()+'. Hoàn thành báo cáo!');save();show('CHIẾN THẮNG. Bạn đã sống sót.',[]);
+}
+function restart(){S=fresh();add('Ngày dịch bùng phát. Mục tiêu: tìm 3 linh kiện radio và 2 pin để gọi cứu hộ.');home()}
+$('reset').onclick=()=>{const b=$('reset');if(b.dataset.ok){delete b.dataset.ok;b.textContent='Tạo file mới';restart()}else{b.dataset.ok=1;b.textContent='Bấm lần nữa để xóa ván cũ'}};
+// Màn hình ngụy trang
+$('boss').innerHTML='<div class="bar">Báo cáo tổng hợp Q4.xlsx</div><table><tr><th>Phòng ban</th><th>Tháng 10</th><th>Tháng 11</th><th>Tháng 12</th><th>Tổng</th></tr>'+['Kinh doanh','Marketing','Kế toán','Nhân sự','Vận hành','Kho vận','CSKH','Kỹ thuật'].map(n=>{const v=[0,1,2].map(()=>120+rnd(800));return `<tr><td>${n}</td>${v.concat(v[0]+v[1]+v[2]).map(x=>`<td>${x.toLocaleString('vi-VN')}</td>`).join('')}</tr>`}).join('')+'</table>';
+const hidden=()=>$('boss').style.display==='block';
+const boss=on=>$('boss').style.display=on?'block':'none';
+document.onkeydown=e=>{
+ if(e.key==='Escape')return boss(!hidden());
+ if(!hidden()&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&opts[e.key-1])opts[e.key-1][1]();
+};
+window.onblur=()=>boss(true);
+// ===== BẢN MỞ RỘNG =====
+const TRAITS={'Lực sĩ':'đánh mạnh hơn','Chân nhanh':'dễ chạy thoát','Số đỏ':'dễ ra đồ hiếm','Dạ dày sắt':'lâu đói','Lì đòn':'giảm sát thương','Y tá':'hồi thêm máu khi ngủ'};
+const WEATHER=['Nắng','Mưa','Sương mù','Nóng gắt','Âm u'];
+function init(){S=Object.assign({trait:pick(Object.keys(TRAITS)),xp:0,kills:0,bag:false,armor:false,dog:false,weather:'Nắng',last:day()},S)}
+const lv=()=>1+Math.floor(S.xp/8), cap=()=>S.bag?22:14, tr=t=>S.trait===t;
+const eat=(h,w,s)=>()=>{S.hunger-=h;S.thirst-=w;S.stress-=s};
+Object.assign(ITEMS,{
+'Thịt hộp':['ăn',eat(55,0,10)],'Bánh quy':['ăn',eat(15,-5,3)],'Nước tăng lực':['uống',()=>{S.thirst-=20;S.fat-=30}],
+'Rượu':['uống',()=>{S.stress-=30;S.fat+=10}],'Thuốc lá':['hút',()=>{S.stress-=20;S.hp-=2}],'Truyện tranh':['đọc',()=>S.stress-=25],
+'Hộp cứu thương':['dùng',()=>{S.hp+=45;S.bleed=false}],'Huyết thanh lạ':['tiêm (50/50)',()=>{if(chance(.5)){S.inf=0;add('Sạch nhiễm trùng!')}else{S.inf+=30;add('Phản ứng xấu...',1)}}],
+'Vải':['vật liệu'],'Cồn':['vật liệu'],'Đinh':['vật liệu'],'Đạn':['cho súng'],'Súng lục':['vũ khí'],'Katana':['vũ khí'],'Gậy đinh':['vũ khí'],'Bom xăng':['ném khi đánh']
+});
+const extra=['Vải','Cồn','Đinh','Bánh quy'];
+PLACES.forEach(p=>p.l.push(...extra));
+[['Siêu thị',3,.55,['Thịt hộp','Đồ hộp','Mì gói','Nước suối','Nước tăng lực','Rượu','Thuốc lá']],
+['Bệnh viện',4,.7,['Hộp cứu thương','Thuốc kháng sinh','Băng gạc','Cồn','Huyết thanh lạ']],
+['Trạm xăng',2,.35,['Nước tăng lực','Thuốc lá','Bánh quy','Cồn','Pin']],
+['Trường học',2,.4,['Truyện tranh','Bánh quy','Gậy bóng chày','Pin','Vải']],
+['Doanh trại',5,.8,['Đạn','Đạn','Súng lục','Linh kiện radio','Thịt hộp','Hộp cứu thương']]].forEach(([n,h,d,l])=>PLACES.push({n,h,d,l}));
+const RARE=['Súng lục','Đạn','Katana','Huyết thanh lạ','Hộp cứu thương','Linh kiện radio','Balo lớn','Áo giáp'];
+give=function(i){
+ if(i==='Balo lớn'){S.bag=true;return add('★ Tìm được balo lớn: 22 ô')}
+ if(i==='Áo giáp'){S.armor=true;return add('★ Tìm được áo giáp: giảm sát thương')}
+ if(S.inv.length>=cap())return add('Balo đầy, bỏ lại: '+i);
+ S.inv.push(i);add((RARE.includes(i)?'★ ':'')+'Nhặt được: '+i)};
+hurt=function(n,why){n=Math.round(n*(S.armor?.65:1)*(tr('Lì đòn')?.75:1));S.hp-=n;S.stress+=8;add(why+' (-'+n+' máu)',1);if(chance(.3))S.bleed=true};
+const oldPass=pass;
+pass=function(h,rest){oldPass(h,rest);if(S.weather==='Nóng gắt')S.thirst+=h;if(tr('Dạ dày sắt'))S.hunger-=.6*h};
+function roll(need,label){
+ need=Math.max(5,Math.min(95,Math.round(need*100)));const r=1+rnd(100),ok=r<=need;
+ add(`${label}: xúc xắc ${r} (cần ≤${need}) → ${r<=5?'ĐẠI THÀNH CÔNG':r>=96?'THẢM HỌA':ok?'thành công':'thất bại'}`,!ok);return{ok,crit:r<=5,fumble:r>=96}}
+loot=function(p){
+ pass(1);const used=S.seen[p.n]||0;S.seen[p.n]=used+1;
+ const r=roll(.75+lv()*.02-used*.04,'Lục đồ');
+ if(r.fumble)hurt(8,'Sập kệ trúng người');
+ let n=r.crit?5:r.ok?2+rnd(2):rnd(2);if(!n)add('Chẳng còn gì ra hồn.');
+ while(n--)give(chance((tr('Số đỏ')?.16:.07)+(r.crit?.3:0))?pick(RARE):pick(p.l));
+ S.xp++;
+ show('Đi tiếp hay rút?',[['Lục sâu hơn',()=>search(p,.1)],['Về nhà',()=>{pass(p.h);chance(night()?.3:.12)?fight(null):home()}]])};
+fight=function(p){
+ const [name,hard,drop]=pick([['xác sống',0],['xác sống',0],['xác chạy nhanh',.12],['xác phình to',.18,'Cồn'],['xác cảnh sát',.15,'Đạn'],['xác lính giáp',.25,'Súng lục']]);
+ const many=1+rnd(night()?4:3);
+ const power=has('Katana')?.35:has('Gậy đinh')?.3:has('Rìu cứu hỏa')?.28:has('Gậy bóng chày')?.2:has('Dao bếp')?.1:0;
+ const next=()=>p?loot(p):home();
+ const win=()=>{S.kills+=many;S.xp+=many;if(drop&&chance(.4))give(drop);next()};
+ const attack=(odds,label)=>{S.fat+=many*5;const r=roll(odds-hard-many*.12-(S.fat>75?.2:0),label);
+  if(r.ok){if(r.crit)S.stress-=10;return win()}
+  hurt(r.fumble?28:9+rnd(12),'Chúng áp sát bạn');if(chance(r.fumble?.7:.25)){S.inf+=10;add('Bạn bị cào...',1)}fight(p)};
+ const list=[['Đánh cận chiến',()=>attack(.75+power+lv()*.03+(tr('Lực sĩ')?.12:0),'Cận chiến')],
+  ['Bỏ chạy',()=>{S.fat+=10;if(roll(.7+(tr('Chân nhanh')?.2:0)+(S.dog?.1:0)-hard,'Bỏ chạy').ok){pass(p?p.h:1);home()}else{hurt(11,'Bạn vấp ngã');fight(p)}}]];
+ if(has('Súng lục')&&has('Đạn'))list.push(['Nổ súng (1 đạn, ồn)',()=>{take('Đạn');attack(1.35,'Bắn');}]);
+ if(has('Bom xăng'))list.push(['Ném bom xăng',()=>{take('Bom xăng');add('Cả đám bốc cháy.');win()}]);
+ show(`${many} ${name} phát hiện ra bạn!`,list)};
+const oldEvent=event;
+const gamble=(text,label,odds,good,bad,p)=>()=>show(text,[[label,()=>{roll(odds,label).ok?good():bad();loot(p)}],['Bỏ qua',()=>loot(p)]]);
+event=function(p){
+ if(chance(.4))return oldEvent(p);
+ pick([
+ gamble('Một két sắt cũ.','Dò mã',.3,()=>{give(pick(RARE));give(pick(RARE))},()=>S.stress+=8,p),
+ gamble('Con chó hoang nhìn bạn.','Dỗ nó',.6,()=>{S.dog=true;S.stress-=30;add('Bạn có một chú chó đồng hành.')},()=>hurt(10,'Nó cắn bạn'),p),
+ gamble('Một lái buôn rủ chơi bài.','Đặt cược',.5,()=>{give(pick(RARE));give('Thịt hộp')},()=>{const i=pick(S.inv);if(i){take(i);add('Thua mất '+i,1)}},p),
+ gamble('Cửa hầm khóa hờ, bên dưới tối om.','Leo xuống',.55,()=>{for(let i=0;i<4;i++)give(pick(p.l))},()=>hurt(22,'Ngã cầu thang'),p),
+ gamble('Máy bán hàng tự động bị kẹt.','Đạp một phát',.7,()=>{give('Nước tăng lực');give('Bánh quy')},()=>hurt(6,'Kính vỡ cứa chân'),p),
+ gamble('Một xác lính ôm chặt túi đồ.','Gỡ túi',.6,()=>{give('Đạn');give(pick(['Súng lục','Áo giáp','Balo lớn']))},()=>{S.inf+=12;add('Nó chưa chết hẳn và cào bạn!',1)},p)
+ ])()};
+const RECIPES=[['Băng gạc',['Vải','Vải']],['Bom xăng',['Vải','Cồn']],['Gậy đinh',['Gậy bóng chày','Đinh']],['Hộp cứu thương',['Băng gạc','Cồn']],['Ván gỗ',['Đinh','Đinh','Đinh']]];
+function craft(){
+ const can=RECIPES.filter(([,need])=>need.every(i=>count(i)>=need.filter(x=>x===i).length));
+ show(can.length?'Chế món gì?':'Chưa đủ nguyên liệu. Công thức: '+RECIPES.map(([o,n])=>o+' = '+n.join(' + ')).join('; '),[...can.map(([o,n])=>[o,()=>{n.forEach(take);give(o);craft()}]),['Quay lại',home]])}
+travel=function(){
+ const list=[...PLACES].sort(()=>Math.random()-.5).slice(0,6);
+ show('Hôm nay đi được các hướng này:',[...list.map(p=>[`${p.n} (${p.h}h, nguy cơ ${Math.round(p.d*100)}%)`,()=>{pass(p.h);add('Đến '+p.n);arrive(p)}]),['Ở lại',home]])};
+function daily(){
+ S.last=day();S.weather=pick(WEATHER);add(`--- Ngày ${day()}, trời ${S.weather.toLowerCase()} ---`);
+ if(S.weather==='Mưa'){give('Nước suối')}
+ if(!chance(.55))return;
+ pick([
+  ()=>{add('Máy bay thả hàng rơi ngay sân!');give(pick(RARE));give('Thịt hộp')},
+  ()=>{const i=pick(S.inv);if(i){take(i);add('Đêm qua có trộm, mất '+i,1)}},
+  ()=>{add('Đài phát bài nhạc cũ. Lòng nhẹ hơn.');S.stress-=20},
+  ()=>{add('Ác mộng suốt đêm.',1);S.stress+=18},
+  ()=>{add('Vườn ban công cho ít rau.');S.hunger-=20},
+  ()=>{if(S.wall){S.wall--;add('Bầy xác sống đi ngang, rào bị hỏng 1 mức.',1)}else hurt(12,'Bầy xác sống tràn qua nhà')}
+ ])()}
+const oldHome=home;
+home=function(){
+ if(!S.over&&day()>S.last)daily();
+ oldHome();
+ if(S.over)return;
+ $('scene').firstChild.textContent+=` Trời ${S.weather.toLowerCase()}. Đặc điểm: ${S.trait} (${TRAITS[S.trait]}). Cấp ${lv()}, đã hạ ${S.kills}.${S.dog?' Chú chó nằm cạnh bạn.':''}`;
+ const o=['Chế tạo đồ',craft];opts.push(o);
+ const b=document.createElement('button');b.textContent=opts.length+'. '+o[0];b.onclick=craft;$('scene').append(b)};
+const oldSleep=sleep;
+sleep=function(){if(tr('Y tá'))S.hp+=10;oldSleep()};
+restart=function(){S=fresh();init();add('Ngày dịch bùng phát. Đặc điểm của bạn: '+S.trait+'. Cần 3 linh kiện radio và 2 pin.');home()};
+try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+if(S&&S.log){init();home()}else restart();
+</script>
+</body>
+</html>
